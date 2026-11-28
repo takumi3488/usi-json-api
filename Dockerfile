@@ -1,5 +1,5 @@
 # Chef stage: cargo-chef is preinstalled
-FROM lukemathwalker/cargo-chef:latest-rust-1.100 AS chef
+FROM lukemathwalker/cargo-chef:latest-rust-1.100@sha256:edbf6876f6a78e921b94e65001cc494214bfb790f374c8bd7bc05de62f69258b AS chef
 
 WORKDIR /app
 
@@ -34,7 +34,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     cp /app/target/release/usi-json-api /tmp/usi-json-api
 
 # Runtime stage: Create minimal production image
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:d97bc0a941b8d4be647dc0ee75b264ddbb772f1ac5ba690a4309c00723b23775
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2
 
 WORKDIR /app
 
