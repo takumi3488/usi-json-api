@@ -1,0 +1,26 @@
+[package]
+name = "usi-json-api"
+version = "0.1.0"
+edition = "2024"
+repository = "https://github.com/takumi3488/usi-json-api"
+
+[dependencies]
+opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] }
+opentelemetry-otlp = { version = "0.33.1", features = ["trace", "grpc-tonic"] }
+opentelemetry_sdk = { version = "0.33.1", features = ["trace", "rt-tokio"] }
+tokio = { version = "1.54.1", features = ["rt", "macros"] }
+tracing = "0.1.44"
+tracing-opentelemetry = "0.34.0"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+allow_attributes = "deny"
+dbg_macro = "deny"
