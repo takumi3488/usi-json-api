@@ -1627,6 +1627,7 @@ dependencies = [
  "axum",
  "futures-util",
  "http-body-util",
+ "libc",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",

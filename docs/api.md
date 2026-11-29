@@ -43,7 +43,7 @@ Auth failures return `401` with `WWW-Authenticate: Bearer`. Tokens are compared 
 
 ## WebSocket session
 
-One connection = one engine process = one USI state. Closing the socket, a lease expiry, or `quit` ends the process (`quit`, then kill after `quit_grace_secs`). Text frames only, one JSON object per frame, tagged by `type`.
+One connection = one engine process = one USI state. Closing the socket, a lease expiry, or `quit` ends the process (`quit`, then kill after `quit_grace_secs`). Text frames only, at most 64 KiB, one JSON object per frame, tagged by `type`. The engine runs with an empty environment and, when `memory_limit_mb` is set, an address-space limit of that size; CPU use is bounded by the profile's fixed `Threads` option and the container's CPU limit.
 
 On connect the server sends `hello` with a fresh random `sessionID` (the connection generation). Every later server frame carries the same `sessionID`; a client that reconnects drops frames whose `sessionID` is not the current one.
 

@@ -165,6 +165,38 @@ impl Config {
     }
 }
 
+/// Minimum bearer token length in bytes.
+const MIN_TOKEN_BYTES: usize = 16;
+
+/// Reads the bearer token from `USI_JSON_API_TOKEN`, or from the file named by
+/// `USI_JSON_API_TOKEN_FILE` (surrounding whitespace trimmed).
+///
+/// # Errors
+///
+/// Returns an error when neither is set, the file cannot be read, or the token is shorter
+/// than 16 bytes.
+pub fn load_token() -> Result<String, ConfigError> {
+    let token = if let Some(token) = env::var_os("USI_JSON_API_TOKEN") {
+        token.to_string_lossy().trim().to_owned()
+    } else if let Some(path) = env::var_os("USI_JSON_API_TOKEN_FILE") {
+        let path = PathBuf::from(path);
+        fs::read_to_string(&path)
+            .map_err(|source| ConfigError::Read { path, source })?
+            .trim()
+            .to_owned()
+    } else {
+        return Err(ConfigError::Invalid(
+            "set USI_JSON_API_TOKEN or USI_JSON_API_TOKEN_FILE".to_owned(),
+        ));
+    };
+    if token.len() < MIN_TOKEN_BYTES {
+        return Err(ConfigError::Invalid(format!(
+            "bearer token must be at least {MIN_TOKEN_BYTES} bytes"
+        )));
+    }
+    Ok(token)
+}
+
 fn valid_profile_id(id: &str) -> bool {
     (1..=64).contains(&id.len())
         && id

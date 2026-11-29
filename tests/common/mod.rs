@@ -8,11 +8,14 @@ use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use usi_json_api::app::{AppState, router};
 use usi_json_api::config::{Config, EngineProfile};
 
 pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+pub const TOKEN: &str = "integration-test-token";
 
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -49,15 +52,29 @@ pub async fn serve(profile: EngineProfile, tweak: impl FnOnce(&mut Config)) -> S
         .local_addr()
         .unwrap_or_else(|error| panic!("local_addr: {error}"));
     tokio::spawn(async move {
-        if let Err(error) = axum::serve(listener, router(AppState::new(config))).await {
+        if let Err(error) =
+            axum::serve(listener, router(AppState::new(config, TOKEN.to_owned()))).await
+        {
             panic!("server: {error}");
         }
     });
     format!("ws://{address}/v1/engine-sessions/fake")
 }
 
+/// Opens a session with the test bearer token.
+pub async fn try_connect(url: &str) -> Result<Socket, tokio_tungstenite::tungstenite::Error> {
+    let mut request = url.into_client_request()?;
+    request.headers_mut().insert(
+        "authorization",
+        format!("Bearer {TOKEN}")
+            .parse()
+            .unwrap_or_else(|error| panic!("header: {error}")),
+    );
+    Ok(tokio_tungstenite::connect_async(request).await?.0)
+}
+
 pub async fn connect(url: &str) -> (Socket, String) {
-    let (mut socket, _) = tokio_tungstenite::connect_async(url)
+    let mut socket = try_connect(url)
         .await
         .unwrap_or_else(|error| panic!("connect: {error}"));
     let hello = recv(&mut socket).await;
