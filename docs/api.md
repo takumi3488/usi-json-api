@@ -84,8 +84,8 @@ Every frame also carries `sessionID`. Scores are the raw engine values from the 
 ### Search serialization (§4)
 
 - At most one `go` is outstanding per session.
-- A `go` while a search is outstanding is queued (depth 1; a newer `go` replaces the queued one, which gets `error` `superseded`). The server sends `stop` to the current search if it has not already, waits for its `bestmove`, emits that `bestmove` with the **old** `searchID`, then starts the queued search. The `bestmove` after `stop` is the boundary: nothing the engine prints before it is attributed to the next search.
-- Every started search ends with exactly one terminal frame: `bestmove`, or `error` with its `searchID` (`engineExited`, `protocol`).
+- A `go` while a search is outstanding is queued (depth 1; a newer `go` replaces the queued one, which gets `error` `superseded`; `stop` with the queued `searchID` cancels it the same way). The server sends `stop` to the current search if it has not already, waits for its `bestmove`, emits that `bestmove` with the **old** `searchID`, then starts the queued search. The `bestmove` after `stop` is the boundary: nothing the engine prints before it is attributed to the next search.
+- Every started search ends with exactly one terminal frame: `bestmove`, or `error` with its `searchID` (`engineExited`, `protocol`). `quit` and a lease expiry end the session without one.
 - `info` is thinned per `multipv` to at most one frame per `info_interval_ms`; the latest pending `info` of each candidate is flushed before `bestmove`.
 - A `bestmove` with no search outstanding, or from a `ponder`/`analysis` search before `stop`/`ponderhit`, is logged and ignored (the search stays outstanding).
 - Nothing except `usi`/`isready`/`quit` is sent before `readyok`; `setoption` is never sent while a search is outstanding.
