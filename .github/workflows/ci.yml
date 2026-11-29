@@ -45,6 +45,37 @@ jobs:
         shell: bash
         run: cargo clippy --all-targets --all-features -- -D warnings
 
+  # End-to-end against a real USI engine. YaneuraOu (GPL) is built from pinned upstream
+  # source inside the runner only; it is never committed or put into the image.
+  e2e-real-engine:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      YANEURAOU_COMMIT: 9433dd3f5966502b94d9dd0600a206b5dd7b142c
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Build YaneuraOu (material evaluation, no eval files)
+        shell: bash
+        run: |
+          git init -q "$RUNNER_TEMP/yaneuraou"
+          git -C "$RUNNER_TEMP/yaneuraou" fetch -q --depth 1 https://github.com/yaneurao/YaneuraOu.git "$YANEURAOU_COMMIT"
+          git -C "$RUNNER_TEMP/yaneuraou" checkout -q FETCH_HEAD
+          make -C "$RUNNER_TEMP/yaneuraou/source" -j"$(nproc)" normal \
+            YANEURAOU_EDITION=YANEURAOU_ENGINE_MATERIAL TARGET_CPU=AVX2 COMPILER=g++ > /dev/null
+          echo "USI_E2E_ENGINE=$RUNNER_TEMP/yaneuraou/source/YaneuraOu-by-gcc" >> "$GITHUB_ENV"
+
+      - name: Run real-engine E2E
+        shell: bash
+        run: cargo test --test real_engine -- --ignored
+
 
   automerge:
     runs-on: ubuntu-latest

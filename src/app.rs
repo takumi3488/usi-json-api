@@ -99,7 +99,8 @@ async fn engine_session(
         Err(rejection) => return rejection.into_response(),
     };
     let context = SessionContext {
-        profile_id: profile.id.clone(),
+        profile: profile.clone(),
+        config: Arc::clone(&state.config),
     };
     websocket
         .on_upgrade(move |socket| session::run(socket, context))

@@ -1,163 +1,240 @@
-//! Minimal WebSocket behavior until engine process handling is implemented.
+//! One WebSocket connection: owns one engine process and drives [`UsiSession`].
+
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, Lines};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
+use tracing::Instrument as _;
 
-use crate::protocol::{
-    ClientMessage, ErrorCode, ServerEvent, ServerFrame, validate_client_message,
-};
+use crate::config::{Config, EngineProfile};
+use crate::protocol::{ClientMessage, ErrorCode, ServerEvent, ServerFrame};
+use crate::usi::{Output, Timing, UsiSession};
 
-/// Context needed to identify a new socket session.
+/// Everything a new socket session needs.
 pub(crate) struct SessionContext {
-    pub(crate) profile_id: String,
+    pub(crate) profile: EngineProfile,
+    pub(crate) config: Arc<Config>,
 }
 
-pub(crate) async fn run(mut socket: WebSocket, context: SessionContext) {
+pub(crate) async fn run(socket: WebSocket, context: SessionContext) {
     let session_id = uuid::Uuid::new_v4().to_string();
-    let hello = ServerFrame {
-        session_id: session_id.clone(),
-        event: ServerEvent::Hello {
-            profile_id: context.profile_id,
-        },
+    let span = tracing::info_span!("session", %session_id, profile = %context.profile.id);
+    drive(socket, context, session_id).instrument(span).await;
+}
+
+async fn drive(mut socket: WebSocket, context: SessionContext, session_id: String) {
+    let SessionContext { profile, config } = context;
+    let spawned = Engine::spawn(&profile);
+    let hello = ServerEvent::Hello {
+        profile_id: profile.id.clone(),
     };
-    if !send_frame(&mut socket, hello).await {
+    if !send_event(&mut socket, &session_id, hello).await {
         return;
     }
+    let mut engine = match spawned {
+        Ok(engine) => engine,
+        Err(error) => {
+            tracing::error!(%error, "engine failed to start");
+            let event = ServerEvent::Error {
+                code: ErrorCode::EngineExited,
+                message: "engine failed to start".to_owned(),
+                search_id: None,
+            };
+            send_event(&mut socket, &session_id, event).await;
+            let _ = socket.send(Message::Close(None)).await;
+            return;
+        }
+    };
+    tracing::info!("engine started");
 
-    while let Some(frame) = socket.recv().await {
-        match frame {
-            Ok(Message::Text(text)) => {
-                let event = match serde_json::from_str::<ClientMessage>(text.as_str()) {
-                    Ok(message) if validate_client_message(&message).is_ok() => {
-                        ServerEvent::Error {
-                            code: ErrorCode::NotReady,
-                            message: "engine session is not implemented in this build".to_owned(),
-                            search_id: None,
-                        }
+    let mut usi = UsiSession::new(
+        profile,
+        Timing {
+            handshake_timeout: Duration::from_secs(config.handshake_timeout_secs),
+            ready_timeout: Duration::from_secs(config.ready_timeout_secs),
+            info_interval: Duration::from_millis(config.info_interval_ms),
+        },
+    );
+    let lease = Duration::from_secs(config.lease_secs);
+    let mut tick = interval(Duration::from_millis(
+        config.info_interval_ms.clamp(10, 100),
+    ));
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut ping = interval(Duration::from_secs(config.ping_interval_secs.max(1)));
+    ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut last_seen = Instant::now();
+    let mut engine_alive = true;
+
+    loop {
+        let outputs = tokio::select! {
+            frame = socket.recv() => {
+                last_seen = Instant::now();
+                let Some(outputs) = client_frame(&mut usi, frame) else {
+                    tracing::info!("client disconnected");
+                    break;
+                };
+                outputs
+            }
+            line = engine.stdout.next_line(), if engine_alive => {
+                if let Ok(Some(line)) = line {
+                    usi.on_engine(line.trim_end_matches('\r'), std::time::Instant::now())
+                } else {
+                    engine_alive = false;
+                    usi.on_engine_exit()
+                }
+            }
+            _ = tick.tick() => usi.on_tick(std::time::Instant::now()),
+            _ = ping.tick() => {
+                if last_seen.elapsed() > lease {
+                    tracing::info!("lease expired");
+                    usi.abort(ErrorCode::LeaseExpired, "no frame or pong from the client within the lease")
+                } else {
+                    if socket.send(Message::Ping(Vec::new().into())).await.is_err() {
+                        break;
                     }
-                    _ => ServerEvent::Error {
-                        code: ErrorCode::InvalidRequest,
-                        message: "invalid client message".to_owned(),
-                        search_id: None,
-                    },
-                };
-                if !send_frame(
-                    &mut socket,
-                    ServerFrame {
-                        session_id: session_id.clone(),
-                        event,
-                    },
-                )
-                .await
-                {
-                    break;
+                    Vec::new()
                 }
             }
-            Ok(Message::Binary(_)) => {
-                let event = ServerEvent::Error {
-                    code: ErrorCode::InvalidRequest,
-                    message: "text frames are required".to_owned(),
-                    search_id: None,
-                };
-                if !send_frame(
-                    &mut socket,
-                    ServerFrame {
-                        session_id: session_id.clone(),
-                        event,
-                    },
-                )
-                .await
-                {
-                    break;
+        };
+        if !apply(outputs, &mut socket, &session_id, &mut engine, engine_alive).await {
+            break;
+        }
+    }
+
+    engine
+        .shutdown(engine_alive, Duration::from_secs(config.quit_grace_secs))
+        .await;
+    let _ = socket.send(Message::Close(None)).await;
+}
+
+struct Engine {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: Lines<BufReader<ChildStdout>>,
+}
+
+impl Engine {
+    fn spawn(profile: &EngineProfile) -> std::io::Result<Self> {
+        let mut child = Command::new(&profile.path)
+            .args(&profile.args)
+            .current_dir(&profile.working_dir)
+            // The engine must not inherit server secrets such as the bearer token.
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        let (Some(stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            return Err(std::io::Error::other("engine stdio was not piped"));
+        };
+        tokio::spawn(
+            async move {
+                let mut lines = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    tracing::debug!(%line, "engine stderr");
                 }
             }
-            Ok(Message::Close(_)) | Err(_) => break,
-            Ok(Message::Ping(_) | Message::Pong(_)) => {}
+            .in_current_span(),
+        );
+        Ok(Self {
+            child,
+            stdin,
+            stdout: BufReader::new(stdout).lines(),
+        })
+    }
+
+    async fn send(&mut self, line: &str) -> std::io::Result<()> {
+        tracing::debug!(%line, "to engine");
+        self.stdin.write_all(line.as_bytes()).await?;
+        self.stdin.write_all(b"\n").await?;
+        self.stdin.flush().await
+    }
+
+    /// Sends `quit` if the engine is still talking, then kills it after `grace`.
+    async fn shutdown(mut self, alive: bool, grace: Duration) {
+        if alive && let Err(error) = self.send("quit").await {
+            tracing::debug!(%error, "sending quit failed");
+        }
+        drop(self.stdin);
+        match timeout(grace, self.child.wait()).await {
+            Ok(Ok(status)) => tracing::info!(%status, "engine exited"),
+            Ok(Err(error)) => tracing::warn!(%error, "waiting for the engine failed"),
+            Err(_) => {
+                tracing::warn!("engine ignored quit; killing it");
+                if let Err(error) = self.child.kill().await {
+                    tracing::error!(%error, "killing the engine failed");
+                }
+            }
         }
     }
 }
 
-async fn send_frame(socket: &mut WebSocket, frame: ServerFrame) -> bool {
+fn invalid_request(message: String) -> Output {
+    Output::Emit(ServerEvent::Error {
+        code: ErrorCode::InvalidRequest,
+        message,
+        search_id: None,
+    })
+}
+
+async fn send_event(socket: &mut WebSocket, session_id: &str, event: ServerEvent) -> bool {
+    let frame = ServerFrame {
+        session_id: session_id.to_owned(),
+        event,
+    };
     let Ok(text) = serde_json::to_string(&frame) else {
         return false;
     };
     socket.send(Message::Text(text.into())).await.is_ok()
 }
 
-#[cfg(test)]
-mod tests {
-    use axum::Router;
-    use futures_util::{SinkExt as _, StreamExt as _};
-    use tokio::net::TcpListener;
-    use tokio_tungstenite::tungstenite::Message;
-
-    use crate::app::{AppState, router};
-    use crate::config::{Config, EngineProfile};
-
-    #[tokio::test]
-    async fn websocket_sends_hello_then_invalid_request_for_garbage() {
-        let config = Config {
-            engines: vec![EngineProfile {
-                id: "engine_1".to_owned(),
-                name: "Example Engine".to_owned(),
-                path: "/engine".to_owned(),
-                args: Vec::new(),
-                working_dir: "/".to_owned(),
-                memory_limit_mb: None,
-                fixed_options: std::collections::BTreeMap::new(),
-                client_options: Vec::new(),
-            }],
-            ..Config::default()
-        };
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .unwrap_or_else(|error| panic!("binding test listener failed: {error}"));
-        let address = listener
-            .local_addr()
-            .unwrap_or_else(|error| panic!("reading test listener address failed: {error}"));
-        let app: Router = router(AppState::new(config));
-        let server = tokio::spawn(async move {
-            if let Err(error) = axum::serve(listener, app).await {
-                panic!("test server failed: {error}");
-            }
-        });
-        let connection =
-            tokio_tungstenite::connect_async(format!("ws://{address}/v1/engine-sessions/engine_1"))
-                .await;
-        let (mut socket, _) =
-            connection.unwrap_or_else(|error| panic!("connecting test websocket failed: {error}"));
-        let hello = socket
-            .next()
-            .await
-            .unwrap_or_else(|| panic!("websocket closed before hello"))
-            .unwrap_or_else(|error| panic!("receiving hello failed: {error}"));
-        let Message::Text(hello) = hello else {
-            panic!("expected hello text frame");
-        };
-        let hello: serde_json::Value = serde_json::from_str(hello.as_str())
-            .unwrap_or_else(|error| panic!("decoding hello failed: {error}"));
-        assert_eq!(hello["type"], "hello");
-        assert_eq!(hello["profileID"], "engine_1");
-        let session_id = hello["sessionID"].as_str();
-        assert!(session_id.is_some_and(|id| !id.is_empty()));
-
-        socket
-            .send(Message::Text("garbage".into()))
-            .await
-            .unwrap_or_else(|error| panic!("sending malformed request failed: {error}"));
-        let response = socket
-            .next()
-            .await
-            .unwrap_or_else(|| panic!("websocket closed before error response"))
-            .unwrap_or_else(|error| panic!("receiving error response failed: {error}"));
-        let Message::Text(response) = response else {
-            panic!("expected error text frame");
-        };
-        let response: serde_json::Value = serde_json::from_str(response.as_str())
-            .unwrap_or_else(|error| panic!("decoding error response failed: {error}"));
-        assert_eq!(response["type"], "error");
-        assert_eq!(response["code"], "invalidRequest");
-        assert_eq!(response["sessionID"], hello["sessionID"]);
-        drop(socket);
-        server.abort();
+/// Turns one client frame into state-machine outputs; `None` when the client is gone.
+fn client_frame(
+    usi: &mut UsiSession,
+    frame: Option<Result<Message, axum::Error>>,
+) -> Option<Vec<Output>> {
+    match frame? {
+        Ok(Message::Text(text)) => {
+            Some(match serde_json::from_str::<ClientMessage>(text.as_str()) {
+                Ok(message) => usi.on_client(message, std::time::Instant::now()),
+                Err(error) => vec![invalid_request(error.to_string())],
+            })
+        }
+        Ok(Message::Binary(_)) => {
+            Some(vec![invalid_request("text frames are required".to_owned())])
+        }
+        Ok(Message::Ping(_) | Message::Pong(_)) => Some(Vec::new()),
+        Ok(Message::Close(_)) | Err(_) => None,
     }
+}
+
+/// Performs outputs in order; `false` when the session must end.
+async fn apply(
+    outputs: Vec<Output>,
+    socket: &mut WebSocket,
+    session_id: &str,
+    engine: &mut Engine,
+    engine_alive: bool,
+) -> bool {
+    let mut keep = true;
+    for output in outputs {
+        match output {
+            Output::Send(line) => {
+                if engine_alive && let Err(error) = engine.send(&line).await {
+                    // The stdout EOF that follows ends the session.
+                    tracing::warn!(%error, "writing to the engine failed");
+                }
+            }
+            Output::Emit(event) => keep &= send_event(socket, session_id, event).await,
+            Output::Close => keep = false,
+        }
+    }
+    keep
 }
