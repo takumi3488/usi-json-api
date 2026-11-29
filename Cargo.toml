@@ -6,6 +6,7 @@ version = "0.1.0"
 
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
+libc = "0.2"
 opentelemetry = { version = "0.33.1", default-features = false, features = [
   "trace",
 ] }

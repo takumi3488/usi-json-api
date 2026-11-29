@@ -206,3 +206,46 @@ async fn engine_running(tag: &str) -> bool {
         .await
         .is_ok_and(|output| output.status.success())
 }
+
+#[tokio::test]
+async fn session_limit_rejects_extra_connections_until_one_ends() {
+    let url = serve(&[], |config| config.max_sessions = 1).await;
+    let (first, _) = connect(&url).await;
+    let rejected = common::try_connect(&url).await;
+    let Err(tokio_tungstenite::tungstenite::Error::Http(response)) = rejected else {
+        panic!("second session must be refused, got {rejected:?}");
+    };
+    assert_eq!(response.status(), 503);
+    drop(first);
+    for _ in 0..50 {
+        if common::try_connect(&url).await.is_ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("slot not released after disconnect");
+}
+
+#[tokio::test]
+async fn wrong_token_is_refused_before_any_engine_starts() {
+    let url = serve(&[], |_| {}).await;
+    let rejected = tokio_tungstenite::connect_async(url.as_str()).await;
+    let Err(tokio_tungstenite::tungstenite::Error::Http(response)) = rejected else {
+        panic!("unauthenticated session must be refused, got {rejected:?}");
+    };
+    assert_eq!(response.status(), 401);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn memory_limit_applies_to_the_engine_process() {
+    let mut profile = fake(&[]);
+    profile.memory_limit_mb = Some(1);
+    let url = common::serve(profile, |_| {}).await;
+    let (mut socket, _) = connect(&url).await;
+    let frame = recv(&mut socket).await;
+    assert_eq!(
+        frame["code"], "engineExited",
+        "1 MiB address space cannot run the engine"
+    );
+}

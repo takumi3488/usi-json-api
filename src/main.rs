@@ -4,7 +4,7 @@ use opentelemetry_sdk::trace::SdkTracerProvider;
 use tracing::info;
 use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
 use usi_json_api::app::{self, AppState};
-use usi_json_api::config::Config;
+use usi_json_api::config::{self, Config};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -37,9 +37,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
 async fn run_server() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let config = Config::load()?;
+    let token = config::load_token()?;
     let listener = tokio::net::TcpListener::bind(&config.listen).await?;
     info!(listen = %config.listen, "HTTP listener started");
-    axum::serve(listener, app::router(AppState::new(config)))
+    axum::serve(listener, app::router(AppState::new(config, token)))
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())

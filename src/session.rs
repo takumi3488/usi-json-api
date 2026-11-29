@@ -119,7 +119,8 @@ struct Engine {
 
 impl Engine {
     fn spawn(profile: &EngineProfile) -> std::io::Result<Self> {
-        let mut child = Command::new(&profile.path)
+        let mut command = Command::new(&profile.path);
+        command
             .args(&profile.args)
             .current_dir(&profile.working_dir)
             // The engine must not inherit server secrets such as the bearer token.
@@ -127,8 +128,11 @@ impl Engine {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()?;
+            .kill_on_drop(true);
+        if let Some(limit_mb) = profile.memory_limit_mb {
+            limit_address_space(&mut command, limit_mb.saturating_mul(1024 * 1024));
+        }
+        let mut child = command.spawn()?;
         let (Some(stdin), Some(stdout), Some(stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
@@ -173,6 +177,25 @@ impl Engine {
                 }
             }
         }
+    }
+}
+
+/// Caps the engine's address space (`RLIMIT_AS`) in the child before `exec`.
+fn limit_address_space(command: &mut Command, bytes: u64) {
+    let limit = libc::rlimit {
+        rlim_cur: bytes,
+        rlim_max: bytes,
+    };
+    // SAFETY: the closure runs between fork and exec and only calls `setrlimit`, which is
+    // async-signal-safe, on a value it owns.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setrlimit(libc::RLIMIT_AS, &raw const limit) == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        });
     }
 }
 
