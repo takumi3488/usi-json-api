@@ -1,0 +1,18 @@
+listen = "0.0.0.0:8080"
+max_sessions = 2
+lease_secs = 30
+ping_interval_secs = 10
+handshake_timeout_secs = 10
+ready_timeout_secs = 120
+quit_grace_secs = 2
+info_interval_ms = 100
+
+[[engines]]
+id = "yaneuraou-material"
+name = "YaneuraOu (material)"
+path = "/engines/yaneuraou/YaneuraOu-by-gcc"
+args = []
+working_dir = "/engines/yaneuraou"
+memory_limit_mb = 2048
+fixed_options = { Threads = "4", USI_Hash = "1024" }
+client_options = ["MultiPV", "USI_Ponder"]
