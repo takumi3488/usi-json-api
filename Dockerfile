@@ -40,5 +40,6 @@ WORKDIR /app
 
 COPY --from=builder /tmp/usi-json-api /usr/local/bin/usi-json-api
 
+EXPOSE 8080
 
 CMD ["/usr/local/bin/usi-json-api"]
