@@ -7,7 +7,7 @@ Concrete JSON shapes for the contract in [`spec/contract.md`](spec/contract.md) 
 TOML file at `$USI_JSON_API_CONFIG` (default `/app/config.toml`). Clients never supply paths, commands, arguments or file options.
 
 ```toml
-listen = "0.0.0.0:8080"      # plain HTTP; TLS terminates in front (Cloudflare Tunnel)
+listen = "0.0.0.0:8080"      # plain HTTP; TLS terminates in front (Tailscale Ingress, tailnet only)
 max_sessions = 2              # concurrent WebSocket sessions (= engine processes)
 lease_secs = 30               # no frame/pong from the client for this long -> session ends
 ping_interval_secs = 10
