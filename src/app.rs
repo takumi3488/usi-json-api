@@ -11,6 +11,8 @@ use axum::{Json, Router};
 use serde::Serialize;
 use tokio::sync::Semaphore;
 
+use tracing::Instrument as _;
+
 use crate::config::Config;
 use crate::session::{self, SessionContext};
 
@@ -47,7 +49,26 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .merge(api)
+        // 経路の型だけを span に乗せる。path そのもの（profileID を含む）は乗せない。
+        // axum では from_fn はルーティングのあとに動くので MatchedPath が読める
+        .layer(middleware::from_fn(otel_request_span))
         .with_state(state)
+}
+
+async fn otel_request_span(request: Request, next: Next) -> Response {
+    let route = request
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map_or_else(String::new, |path| path.as_str().to_owned());
+    let span = tracing::info_span!(
+        "http.request",
+        http.request.method = %request.method(),
+        http.route = route,
+        http.response.status_code = tracing::field::Empty,
+    );
+    let response = next.run(request).instrument(span.clone()).await;
+    span.record("http.response.status_code", response.status().as_u16());
+    response
 }
 
 async fn require_token(State(state): State<AppState>, request: Request, next: Next) -> Response {

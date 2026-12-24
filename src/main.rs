@@ -24,7 +24,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     tracing_subscriber::registry()
         .with(telemetry)
         .with(fmt_layer)
-        .with(EnvFilter::from_default_env())
+        .with(
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("usi_json_api=info,tower_http=info")),
+        )
         .init();
 
     info!("Starting the application");
