@@ -10,6 +10,7 @@
 
 - The post-edit hooks run `cargo clippy --all-features`, `cargo fmt --all`, `cargo sort`, and `taplo fmt Cargo.toml --option reorder_keys=true Cargo.toml`.
 - Before finishing, run what CI runs: `taplo lint Cargo.toml`, `taplo fmt --check --option reorder_keys=true Cargo.toml`, `cargo fmt -- --check`, `cargo test --all-features`, and `cargo clippy --all-targets --all-features -- -D warnings`.
+- After changing `src/usi.rs` or `docs/spec/session.qnt`, also run `npm ci --prefix docs/spec`, `npm --prefix docs/spec test`, `npm --prefix docs/spec run run` and `npm --prefix docs/spec run mbt` (Quint traces replayed against `UsiSession`).
 - The Docker image is a glibc build on the `cc-debian13` distroless runtime; the binary runs from `/usr/local/bin/usi-json-api` with `/app` as the working directory.
 
 ## OpenTelemetry

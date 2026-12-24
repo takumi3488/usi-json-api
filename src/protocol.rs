@@ -699,7 +699,7 @@ fn parse_option(line: &str) -> Option<EngineOption> {
         match field {
             "default" => {
                 let end = next_option_field(&fields, index + 1);
-                if end == index + 1 {
+                if end == index + 1 && option.kind != "string" {
                     return None;
                 }
                 option.default = Some(fields.get(index + 1..end)?.join(" "));
@@ -788,18 +788,26 @@ fn parse_info(line: &str) -> Option<InfoFields> {
             }
             "score" => {
                 let score_type = tokens.get(token_index + 1)?;
-                let value = tokens.get(token_index + 2)?.parse::<i32>().ok()?;
+                let value = *tokens.get(token_index + 2)?;
                 let bound = match tokens.get(token_index + 3).copied() {
                     Some("lowerbound") => Some(ScoreBound::Lower),
                     Some("upperbound") => Some(ScoreBound::Upper),
                     _ => None,
                 };
                 let consumed = if bound.is_some() { 4 } else { 3 };
-                info.score = Some(match *score_type {
-                    "cp" => Score::Cp { cp: value, bound },
-                    "mate" => Score::Mate { mate: value, bound },
+                info.score = match (*score_type, value) {
+                    ("cp", value) => Some(Score::Cp {
+                        cp: value.parse().ok()?,
+                        bound,
+                    }),
+                    // A mate of unknown length: the wire format has no value for it.
+                    ("mate", "+" | "-") => None,
+                    ("mate", value) => Some(Score::Mate {
+                        mate: value.parse().ok()?,
+                        bound,
+                    }),
                     _ => return None,
-                });
+                };
                 token_index += consumed;
                 found = true;
             }
@@ -811,11 +819,14 @@ fn parse_info(line: &str) -> Option<InfoFields> {
                 found = true;
             }
             "pv" => {
-                let pv = tokens.get(token_index + 1..)?;
-                if pv.is_empty() || pv.iter().any(|movement| validate_move(movement).is_err()) {
-                    return None;
-                }
-                info.pv = Some(pv.iter().map(|movement| (*movement).to_owned()).collect());
+                // Engines end a pv with a marker such as `rep_draw`, `win` or `resign`.
+                let pv: Vec<String> = tokens
+                    .get(token_index + 1..)?
+                    .iter()
+                    .take_while(|movement| validate_move(movement).is_ok())
+                    .map(|movement| (*movement).to_owned())
+                    .collect();
+                info.pv = (!pv.is_empty()).then_some(pv);
                 found = true;
                 break;
             }
@@ -1186,6 +1197,60 @@ mod tests {
         ));
         assert!(matches!(
             parse_engine_line("option name x type spin min nope"),
+            EngineLine::Other(_)
+        ));
+    }
+
+    fn info(line: &str) -> super::InfoFields {
+        let EngineLine::Info(info) = parse_engine_line(line) else {
+            panic!("expected an info line: {line}");
+        };
+        info
+    }
+
+    #[test]
+    fn a_pv_ends_at_the_first_token_that_is_no_move() {
+        // YaneuraOu ends a pv with `rep_draw` and the like, `win` or `resign`.
+        let parsed = info("info depth 9 score cp 0 nodes 5 pv 7g7f 3c3d rep_draw");
+        assert_eq!(parsed.depth, Some(9));
+        assert_eq!(parsed.score, Some(Score::Cp { cp: 0, bound: None }));
+        assert_eq!(parsed.pv, Some(vec!["7g7f".to_owned(), "3c3d".to_owned()]));
+
+        let parsed = info("info depth 1 score mate 1 pv win");
+        assert_eq!(
+            parsed.score,
+            Some(Score::Mate {
+                mate: 1,
+                bound: None
+            })
+        );
+        assert_eq!(parsed.pv, None);
+    }
+
+    #[test]
+    fn a_mate_of_unknown_length_keeps_the_other_info_fields() {
+        for score in ["+", "-", "+ lowerbound"] {
+            let parsed = info(&format!("info depth 9 score mate {score} pv 7g7f"));
+            assert_eq!(parsed.depth, Some(9));
+            assert_eq!(parsed.score, None);
+            assert_eq!(parsed.pv, Some(vec!["7g7f".to_owned()]));
+        }
+        assert!(matches!(
+            parse_engine_line("info depth 9 score cp +"),
+            EngineLine::Other(_)
+        ));
+    }
+
+    #[test]
+    fn a_string_option_may_have_an_empty_default() {
+        let EngineLine::Option(option) =
+            parse_engine_line("option name BookFile type string default")
+        else {
+            panic!("expected an option line");
+        };
+        assert_eq!(option.default.as_deref(), Some(""));
+        assert!(matches!(
+            parse_engine_line("option name MultiPV type spin default min 1 max 8"),
             EngineLine::Other(_)
         ));
     }

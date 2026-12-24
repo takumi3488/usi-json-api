@@ -1,0 +1,13 @@
+{
+  "name": "usi-json-api-spec",
+  "private": true,
+  "scripts": {
+    "typecheck": "quint typecheck usi.qnt && quint typecheck session.qnt",
+    "test": "quint test usi.qnt --seed=211 && quint test session.qnt --seed=211",
+    "run": "quint run session.qnt --step=replayStep --invariant=safety --max-steps=40 --max-samples=5000 --seed=211 --verbosity=1",
+    "mbt": "cargo test --manifest-path ../../Cargo.toml --test session_mbt -- --ignored --nocapture"
+  },
+  "devDependencies": {
+    "@informalsystems/quint": "0.35.0"
+  }
+}

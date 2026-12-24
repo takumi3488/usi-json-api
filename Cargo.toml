@@ -32,8 +32,10 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
+anyhow = "1"
 futures-util = "0.3"
 http-body-util = "0.1"
+quint-connect = "0.1.2"
 tokio-tungstenite = "0.30"
 tower = { version = "0.5", features = ["util"] }
 

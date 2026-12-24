@@ -148,6 +148,29 @@ async fn engine_crash_ends_the_search_with_an_error_and_closes() {
 }
 
 #[tokio::test]
+async fn engine_output_that_is_not_utf8_does_not_end_the_session() {
+    let url = serve(&["--shift-jis"], |_| {}).await;
+    let (mut socket, _) = connect(&url).await;
+    start_game(&mut socket).await;
+    for search_id in ["s1", "s2"] {
+        send(
+            &mut socket,
+            json!({"type": "go", "searchID": search_id, "position": "startpos", "moves": [], "mode": "normal", "clock": clock()}),
+        )
+        .await;
+        let frames = until(&mut socket, "bestmove").await;
+        assert_eq!(frames.last().unwrap_or(&Value::Null)["searchID"], search_id);
+        assert!(
+            frames
+                .iter()
+                .filter_map(|frame| frame["string"].as_str())
+                .any(|text| text.contains('\u{fffd}')),
+            "the undecodable text is shown with replacement characters: {frames:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn missing_readyok_times_out() {
     let url = serve(&["--never-readyok"], |config| config.ready_timeout_secs = 1).await;
     let (mut socket, _) = connect(&url).await;
