@@ -6,13 +6,16 @@
 //! Flags: `--think-ms N` (normal search length, default 200), `--ready-delay-ms N`,
 //! `--never-readyok`, `--crash-on-go N` (exit 3 on the Nth `go`), `--premature-bestmove`
 //! (answer `go ponder`/`go infinite` at once, before `stop`), `--stop-delay-ms N` (keep
-//! printing `info` for N ms after `stop` before the `bestmove`), `--malformed-bestmove`.
+//! printing `info` for N ms after `stop` before the `bestmove`), `--malformed-bestmove`,
+//! `--shift-jis` (print lines that are not UTF-8 to stdout and stderr on `usi` and `go`).
 
 use std::io::{BufRead as _, Write as _};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 const MOVES: [&str; 5] = ["7g7f", "2g2f", "6i7h", "3i4h", "5i6h"];
+/// "info string 定跡" as older engines on Windows encode it.
+const SHIFT_JIS: &[u8] = b"info string \x92\xe8\x90\xd5\n";
 const TICK: Duration = Duration::from_millis(10);
 
 #[derive(Default)]
@@ -24,6 +27,8 @@ struct Flags {
     premature_bestmove: bool,
     stop_delay_ms: u64,
     malformed_bestmove: bool,
+    /// Printed to stdout and stderr on `usi` and `go`.
+    noise: &'static [u8],
 }
 
 struct Search {
@@ -62,6 +67,7 @@ fn main() {
                 Some("usi") => {
                     say(&mut out, "id name FakeUsiEngine");
                     say(&mut out, "id author usi-json-api tests");
+                    say_noise(&mut out, flags.noise);
                     say(
                         &mut out,
                         "option name MultiPV type spin default 1 min 1 max 10",
@@ -86,6 +92,7 @@ fn main() {
                         say(&mut out, "info string crashing");
                         std::process::exit(3);
                     }
+                    say_noise(&mut out, flags.noise);
                     let open_ended = words.contains(&"ponder") || words.contains(&"infinite");
                     say(&mut out, &format!("info string go {goes}"));
                     if open_ended && flags.premature_bestmove {
@@ -161,6 +168,13 @@ fn say(out: &mut std::io::StdoutLock<'_>, line: &str) {
     }
 }
 
+fn say_noise(out: &mut std::io::StdoutLock<'_>, noise: &[u8]) {
+    let mut err = std::io::stderr().lock();
+    if out.write_all(noise).and_then(|()| out.flush()).is_err() || err.write_all(noise).is_err() {
+        std::process::exit(4);
+    }
+}
+
 fn parse_flags() -> Flags {
     let mut flags = Flags {
         think_ms: 200,
@@ -180,6 +194,7 @@ fn parse_flags() -> Flags {
             "--crash-on-go" => flags.crash_on_go = u32::try_from(number()).ok(),
             "--never-readyok" => flags.never_readyok = true,
             "--premature-bestmove" => flags.premature_bestmove = true,
+            "--shift-jis" => flags.noise = SHIFT_JIS,
             "--malformed-bestmove" => flags.malformed_bestmove = true,
             _ => {}
         }

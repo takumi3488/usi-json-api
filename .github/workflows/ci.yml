@@ -41,6 +41,25 @@ jobs:
         shell: bash
         run: cargo test --all-features
 
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: docs/spec/package-lock.json
+
+      - name: Install Quint
+        run: npm ci --prefix docs/spec
+
+      - name: Check the Quint models
+        run: |
+          npm --prefix docs/spec run typecheck
+          npm --prefix docs/spec test
+          npm --prefix docs/spec run run
+
+      - name: Replay Quint traces against UsiSession
+        run: npm --prefix docs/spec run mbt
+
       - name: Run clippy
         shell: bash
         run: cargo clippy --all-targets --all-features -- -D warnings

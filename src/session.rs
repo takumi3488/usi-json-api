@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, Lines};
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, Split};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
 use tracing::Instrument as _;
@@ -79,8 +79,9 @@ async fn drive(mut socket: WebSocket, context: SessionContext, session_id: Strin
                 };
                 outputs
             }
-            line = engine.stdout.next_line(), if engine_alive => {
+            line = engine.stdout.next_segment(), if engine_alive => {
                 if let Ok(Some(line)) = line {
+                    let line = String::from_utf8_lossy(&line);
                     usi.on_engine(line.trim_end_matches('\r'), std::time::Instant::now())
                 } else {
                     engine_alive = false;
@@ -114,7 +115,8 @@ async fn drive(mut socket: WebSocket, context: SessionContext, session_id: Strin
 struct Engine {
     child: Child,
     stdin: ChildStdin,
-    stdout: Lines<BufReader<ChildStdout>>,
+    /// Lines as bytes: older engines print names and messages in `Shift_JIS`.
+    stdout: Split<BufReader<ChildStdout>>,
 }
 
 impl Engine {
@@ -140,9 +142,10 @@ impl Engine {
         };
         tokio::spawn(
             async move {
-                let mut lines = BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    tracing::debug!(%line, "engine stderr");
+                // Read to the end: closing this pipe early would kill the engine on its next write.
+                let mut lines = BufReader::new(stderr).split(b'\n');
+                while let Ok(Some(line)) = lines.next_segment().await {
+                    tracing::debug!(line = %String::from_utf8_lossy(&line), "engine stderr");
                 }
             }
             .in_current_span(),
@@ -150,7 +153,7 @@ impl Engine {
         Ok(Self {
             child,
             stdin,
-            stdout: BufReader::new(stdout).lines(),
+            stdout: BufReader::new(stdout).split(b'\n'),
         })
     }
 

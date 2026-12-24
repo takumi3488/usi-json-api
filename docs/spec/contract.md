@@ -25,6 +25,8 @@ Extracted from the #93 Phase 1 report (full report, diagrams and the GUI: [takum
 - 検討切替・終局・切れ負けで探索中なら `stop` → 終端受信。検討の `bestmove` は着手ではない。タイムアウト・EOF 時は旧接続を閉じてから手動で再接続し、応答待ちのまま次の `go` を送らない。勝敗が確定した対局ではエンジン視点で `gameover win|lose|draw`。切断では送らず、勝敗なしの中断ではセッションを閉じる。アプリ／プロファイル終了は `quit`、終了しなければプロセス回収。
 - USI の行には探索 ID がない。**`stop` 後の終端受信が次の探索の境界**。受け手側は接続の世代と探索 ID と棋譜のノード ID（同手数の別枝を区別）で UI 更新を絞る。探索なしの `bestmove`、`ponderhit`／`stop` より前の先読み応答、`stop` より前の無制限探索の `bestmove` は診断し無視。現探索の違法な手は適用せず、プロトコル異常として中断。終端を二重送信する非準拠エンジンは、次の探索にまたがると stdio だけでは完全に識別できない。
 
-## Quint model
+## Quint models
 
 [`usi.qnt`](usi.qnt): one engine session plus a game with a 1-tick main time and 2-tick byoyomi. `combinedInvariant` checks search count, no sends before `readyok` or after a crash, no stale moves/PV, and clock/result consistency. Run in `docs/spec/`: `quint typecheck usi.qnt`, `quint test usi.qnt`.
+
+[`session.qnt`](session.qnt): the server's `UsiSession` (handshake, the depth-1 search queue, `stop` against `bestmove`, info thinning, deadlines, session end). `tests/session_mbt.rs` replays its traces against the Rust code with [quint-connect](https://quint.sh/docs/model-based-testing). Run `npm ci --prefix docs/spec`, then `npm --prefix docs/spec test` and `npm --prefix docs/spec run mbt`.

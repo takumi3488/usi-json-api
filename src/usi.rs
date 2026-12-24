@@ -1,7 +1,7 @@
 //! Pure USI session state machine: client requests and engine lines in, USI lines and
 //! server events out. The async driver in `session.rs` owns the process and the socket.
 //!
-//! Invariants (docs/spec/usi.qnt, docs/api.md):
+//! Invariants (docs/spec/session.qnt, docs/api.md):
 //! - at most one `go` is outstanding;
 //! - nothing but `usi`/`isready`/`quit` is sent before `readyok`; `setoption` only while idle;
 //! - output after `stop` up to the terminal `bestmove` belongs to the stopped search, never to
@@ -196,7 +196,13 @@ impl UsiSession {
                     "engine sent a malformed bestmove".to_owned(),
                     search_id,
                 )];
-                self.current = None;
+                if let Some(queued) = self.queued.take() {
+                    out.push(error_out(
+                        ErrorCode::Superseded,
+                        "the session ended before the search started".to_owned(),
+                        Some(queued.search_id),
+                    ));
+                }
                 out.extend(self.close());
                 out
             }
@@ -1023,6 +1029,23 @@ mod tests {
         usi.on_client(go("s1", SearchMode::Normal, &[]), now);
         let out = usi.on_engine("bestmove ???", now);
         assert_eq!(error_codes(&out), [(ErrorCode::Protocol, Some("s1"))]);
+        assert_eq!(out.last(), Some(&Output::Close));
+    }
+
+    #[test]
+    fn malformed_bestmove_also_ends_the_queued_search() {
+        let now = Instant::now();
+        let mut usi = in_game(now);
+        usi.on_client(go("s1", SearchMode::Normal, &[]), now);
+        usi.on_client(go("s2", SearchMode::Normal, &[]), now);
+        let out = usi.on_engine("bestmove ???", now);
+        assert_eq!(
+            error_codes(&out),
+            [
+                (ErrorCode::Protocol, Some("s1")),
+                (ErrorCode::Superseded, Some("s2")),
+            ]
+        );
         assert_eq!(out.last(), Some(&Output::Close));
     }
 

@@ -79,12 +79,14 @@ On connect the server sends `hello` with a fresh random `sessionID` (the connect
 | `bestmove` | `searchID`, `move` (`resign`, `win` or a move), `ponder?`, `stopped: bool` |
 | `error` | `code`, `message`, `searchID?` |
 
+`pv` holds the moves before the first token that is no move (engines append markers such as `rep_draw`, `win` or `resign`) and is left out when there is none. `score` is left out for `score mate +` and `score mate -`, a mate of unknown length.
+
 Every frame also carries `sessionID`. Scores are the raw engine values from the side to move at the searched position; the client converts to sente's view (and flips `bound` when it flips the sign). `mate` is separate from `cp`.
 
 ### Search serialization (§4)
 
 - At most one `go` is outstanding per session.
-- A `go` while a search is outstanding is queued (depth 1; a newer `go` replaces the queued one, which gets `error` `superseded`; `stop` with the queued `searchID` cancels it the same way). The server sends `stop` to the current search if it has not already, waits for its `bestmove`, emits that `bestmove` with the **old** `searchID`, then starts the queued search. The `bestmove` after `stop` is the boundary: nothing the engine prints before it is attributed to the next search.
+- A `go` while a search is outstanding is queued (depth 1; a newer `go` replaces the queued one, which gets `error` `superseded`; `stop` with the queued `searchID` cancels it the same way, and so does the engine exiting or breaking the protocol). The server sends `stop` to the current search if it has not already, waits for its `bestmove`, emits that `bestmove` with the **old** `searchID`, then starts the queued search. The `bestmove` after `stop` is the boundary: nothing the engine prints before it is attributed to the next search.
 - Every started search ends with exactly one terminal frame: `bestmove`, or `error` with its `searchID` (`engineExited`, `protocol`). `quit` and a lease expiry end the session without one.
 - `info` is thinned per `multipv` to at most one frame per `info_interval_ms`; the latest pending `info` of each candidate is flushed before `bestmove`.
 - A `bestmove` with no search outstanding, or from a `ponder`/`analysis` search before `stop`/`ponderhit`, is logged and ignored (the search stays outstanding).
