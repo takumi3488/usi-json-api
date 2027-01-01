@@ -1,5 +1,5 @@
 # Chef stage: cargo-chef is preinstalled
-FROM lukemathwalker/cargo-chef:latest-rust-1.100@sha256:1bebc79cf26788bd85a5c38e202cd116427ef486257a2d1000c910bec777bcdd AS chef
+FROM lukemathwalker/cargo-chef:latest-rust-1.100@sha256:761e474e76551473eaee73408dae2b3c93752c9451a2b7ed654b15d3418f1b05 AS chef
 
 WORKDIR /app
 
